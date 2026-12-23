@@ -2,11 +2,51 @@
 function Get-DevRuleTargets {
     $codex = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
     $claude = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
+    $codexRule = Join-Path $codex 'AGENTS.md'
+    $codexOverride = Join-Path $codex 'AGENTS.override.md'
+    if ([IO.File]::Exists($codexOverride) -and -not [string]::IsNullOrWhiteSpace([IO.File]::ReadAllText($codexOverride))) {
+        $codexRule = $codexOverride
+    }
     @(
-        [pscustomobject]@{Name='Codex';Path=(Join-Path $codex 'AGENTS.md')}
+        [pscustomobject]@{Name='Codex';Path=$codexRule}
         [pscustomobject]@{Name='Claude Code';Path=(Join-Path $claude 'CLAUDE.md')}
         [pscustomobject]@{Name='Gemini CLI / Antigravity（共享规则）';Path=(Join-Path $env:USERPROFILE '.gemini\GEMINI.md')}
     )
+}
+
+function Get-DevRuleContent {
+    param([string]$ToolRoot = $PSScriptRoot)
+    $template = [IO.File]::ReadAllText((Join-Path $ToolRoot 'rules\Codex-AGENTS.md'))
+    $checker = (Join-Path $ToolRoot 'Check-RepositoryUpdate.ps1').Replace("'","''")
+    $scanner = (Join-Path $ToolRoot 'DevEnvManager.ps1').Replace("'","''")
+    $local = @(
+        '## 本机工具入口'
+        ''
+        '- 工作前在可用的 PowerShell 7 中执行：`& ''' + $checker + ''' -PassThru`。'
+        '- 需要针对当前项目核查时执行：`& ''' + $scanner + ''' -OnlyProjectRoots -ProjectRoots (Get-Location).Path -LogicalOnly -PassThru`。'
+        '- 若当前运行环境无法访问上述 Windows 路径，可通过仓库 URL 进行只读版本检查，并直接检查当前项目已有环境。'
+    ) -join "`r`n"
+    $local + "`r`n`r`n" + $template
+}
+
+function Get-DevRuleBatchPreview {
+    param([object[]]$Targets,[string]$Rule)
+    foreach ($target in $Targets) {
+        $preview = Get-DevRulePreview -Path $target.Path -Rule $Rule
+        $preview | Add-Member -NotePropertyName Name -NotePropertyValue $target.Name -PassThru
+    }
+}
+
+function Save-DevRuleBatch {
+    param([object[]]$Previews)
+    foreach ($preview in $Previews) {
+        try {
+            $message = Save-DevRulePreview $preview
+            [pscustomobject]@{Name=$preview.Name;Path=$preview.Path;Success=$true;Message=$message}
+        } catch {
+            [pscustomobject]@{Name=$preview.Name;Path=$preview.Path;Success=$false;Message=$_.Exception.Message}
+        }
+    }
 }
 
 function Get-DevRulePreview {

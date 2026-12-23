@@ -43,5 +43,17 @@ if ($repeat.Original -cne $repeat.Updated) { throw '规则合并不是幂等操�
 $change=Get-DevRulePreview $rulePath 'Updated rule'
 Save-DevRulePreview $change | Out-Host
 if ((Get-Content -Raw -LiteralPath $rulePath) -notmatch 'Updated rule' -or @(Get-ChildItem -LiteralPath $testRoot -Filter '*.bak').Count -ne 2) { throw '规则更新或备份失败。' }
+$generatedRule=Get-DevRuleContent -ToolRoot $PSScriptRoot
+if (-not $generatedRule.Contains((Join-Path $PSScriptRoot 'Check-RepositoryUpdate.ps1')) -or $generatedRule -notmatch 'git ls-remote' -or $generatedRule -notmatch '优先复用') { throw '工作前版本检查规则生成失败。' }
+$fakeTargets=@('Codex','Claude','Gemini-Antigravity') | ForEach-Object { [pscustomobject]@{Name=$_;Path=(Join-Path $testRoot "$_.md")} }
+$batch=@(Get-DevRuleBatchPreview -Targets $fakeTargets -Rule $generatedRule)
+if ($batch.Count -ne 3 -or @($fakeTargets | Where-Object {Test-Path -LiteralPath $_.Path}).Count -ne 0) { throw '批量预览应保持只读。' }
+$saved=@(Save-DevRuleBatch -Previews $batch)
+if ($saved.Count -ne 3 -or @($saved | Where-Object {-not $_.Success}).Count) { throw '批量规则保存失败。' }
+$repeatBatch=@(Get-DevRuleBatchPreview -Targets $fakeTargets -Rule $generatedRule)
+if (@($repeatBatch | Where-Object {$_.Original -cne $_.Updated}).Count) { throw '批量规则合并重复执行产生了变化。' }
+$versionCheck=& (Join-Path $PSScriptRoot 'Check-RepositoryUpdate.ps1') -TimeoutSeconds 5 -PassThru
+if ($versionCheck.Repository -ne 'https://github.com/chengmao-by/AI-DevEnv-Manager' -or $versionCheck.Status -notin @('Current','Different','LocalVersionUnknown','Unavailable')) { throw '远程更新检查返回异常。' }
+Write-Host "批量规则合并、工作前检查规则、仓库版本检查通过（$($versionCheck.Status)）。"
 Write-Host '实际分配空间、跨目录硬链接、仅逻辑模式和规则合并自检通过。'
 Write-Host "自检通过。没有执行清理；测试数据保留在：$testRoot" -ForegroundColor Green

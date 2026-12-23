@@ -9,6 +9,10 @@ $engine = Join-Path $PSScriptRoot 'DevEnvManager.ps1'
 $script:report = $null
 $script:worker = $null
 $script:pending = $null
+$script:updateWorker = $null
+$script:updatePending = $null
+$script:updateReport = $null
+$script:closingRequested = $false
 $script:rulePreview = $null
 $script:failure = $null
 
@@ -89,7 +93,7 @@ function Format-GiB($bytes) {
 }
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'AI 开发环境管理工具 · v2.0'
+$form.Text = 'AI 开发环境管理工具 · v2.1'
 $form.Size = New-Object Drawing.Size(1250,850)
 $form.MinimumSize = New-Object Drawing.Size(950,650)
 $form.StartPosition = 'CenterScreen'
@@ -204,6 +208,7 @@ $ruleTargets = @(Get-DevRuleTargets)
 $ruleSelect = New-Object Windows.Forms.ComboBox
 $ruleSelect.DropDownStyle = 'DropDownList'
 $ruleSelect.Width = 260
+[void]$ruleSelect.Items.Add('全部四种 AI')
 foreach ($target in $ruleTargets) { [void]$ruleSelect.Items.Add($target.Name) }
 $ruleSelect.SelectedIndex = 0
 $previewRule = New-Button '预览合并'
@@ -211,10 +216,10 @@ $saveRule = New-Button '确认保存'
 $saveRule.Enabled = $false
 $ruleOptions.Controls.AddRange(@($ruleSelect,$previewRule,$saveRule))
 Add-Row $ruleLayout $ruleOptions 0 'Absolute' 54
-$rulePath = New-Label $ruleTargets[0].Path
+$rulePath = New-Label '全部四种 AI · Gemini CLI 与 Antigravity 共享一份全局文件'
 Add-Row $ruleLayout $rulePath 1 'Absolute' 42
 $ruleText = New-TextArea
-$ruleText.Text = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'rules\Codex-AGENTS.md'))
+$ruleText.Text = Get-DevRuleContent -ToolRoot $PSScriptRoot
 Add-Row $ruleLayout $ruleText 2 'Percent' 50
 $previewText = New-TextArea
 $previewText.ReadOnly = $true
@@ -226,6 +231,21 @@ $notes = New-TextArea
 $notes.ReadOnly = $true
 $notes.WordWrap = $true
 $notesTab.Controls.Add($notes)
+
+$updateTab = New-Tab '仓库更新'
+$updateLayout = New-Layout $updateTab 3
+$updateOptions = New-Flow
+$updateButton = New-Button '检查 GitHub 更新'
+$openRepository = New-Button '打开仓库'
+$updateOptions.Controls.AddRange(@($updateButton,$openRepository))
+Add-Row $updateLayout $updateOptions 0 'Absolute' 55
+$updateLabel = New-Label '查询远程主分支提交，不下载源码或修改本地文件。'
+Add-Row $updateLayout $updateLabel 1 'Absolute' 48
+$updateText = New-TextArea
+$updateText.ReadOnly = $true
+$updateText.WordWrap = $true
+$updateText.Text = 'https://github.com/chengmao-by/AI-DevEnv-Manager'
+Add-Row $updateLayout $updateText 2 'Percent' 100
 
 function Display-Report($result) {
     $usage.Rows.Clear()
@@ -275,7 +295,7 @@ $timer.Add_Tick({
         $scan.Enabled = $true
         $clean.Enabled = $true
         $stop.Enabled = $false
-        if ($SelfTest) { $form.Close() }
+        if (($SelfTest -or $script:closingRequested) -and -not $script:updateWorker) { $form.Close() }
     }
 })
 $scan.Add_Click({
@@ -297,7 +317,7 @@ $scan.Add_Click({
     } catch {
         if ($script:worker) { $script:worker.Dispose(); $script:worker = $null }
         Show-Error $_.Exception.Message
-        if ($SelfTest) { $form.Close() }
+        if ($SelfTest -and -not $script:updateWorker) { $form.Close() }
     }
 })
 $stop.Add_Click({
@@ -328,30 +348,77 @@ $clean.Add_Click({
 $invalidateRule = {
     $script:rulePreview = $null
     $saveRule.Enabled = $false
-    $rulePath.Text = $ruleTargets[$ruleSelect.SelectedIndex].Path
+    $rulePath.Text = if ($ruleSelect.SelectedIndex -eq 0) {
+        '全部四种 AI · Gemini CLI 与 Antigravity 共享一份全局文件'
+    } else { $ruleTargets[$ruleSelect.SelectedIndex-1].Path }
     $previewText.Text = '请重新预览合并。'
 }
 $ruleSelect.Add_SelectedIndexChanged($invalidateRule)
 $ruleText.Add_TextChanged($invalidateRule)
 $previewRule.Add_Click({
     try {
-        $script:rulePreview = Get-DevRulePreview $ruleTargets[$ruleSelect.SelectedIndex].Path $ruleText.Text
-        $previewText.Text = $script:rulePreview.Updated
+        $selectedTargets = if ($ruleSelect.SelectedIndex -eq 0) { $ruleTargets } else { @($ruleTargets[$ruleSelect.SelectedIndex-1]) }
+        $script:rulePreview = @(Get-DevRuleBatchPreview -Targets $selectedTargets -Rule $ruleText.Text)
+        $previewText.Text = (@($script:rulePreview | ForEach-Object {"=== $($_.Name) · $($_.Path) ===`r`n$($_.Updated)"}) -join "`r`n`r`n")
         $saveRule.Enabled = $true
     } catch { Show-Error $_.Exception.Message }
 })
 $saveRule.Add_Click({
     if (-not $script:rulePreview) { return }
-    if ([Windows.Forms.MessageBox]::Show("将合并规则到：`r`n$($script:rulePreview.Path)`r`n是否确认？",'确认保存','YesNo','Question') -ne 'Yes') { return }
+    if ([Windows.Forms.MessageBox]::Show("将合并规则到：`r`n$($script:rulePreview.Path -join "`r`n")`r`n是否确认？",'确认保存','YesNo','Question') -ne 'Yes') { return }
     try {
-        $status.Text = Save-DevRulePreview $script:rulePreview
+        $results = @(Save-DevRuleBatch -Previews $script:rulePreview)
+        $previewText.Text = (@($results | ForEach-Object {"$($_.Name) · $($_.Path)`r`n$($_.Message)"}) -join "`r`n`r`n")
+        $status.Text = "规则保存完成：$(@($results | Where-Object Success).Count)/$($results.Count) 个文件成功"
         $saveRule.Enabled = $false
     } catch { Show-Error $_.Exception.Message }
 })
+
+$updateTimer = New-Object Windows.Forms.Timer
+$updateTimer.Interval = 200
+$updateTimer.Add_Tick({
+    if (-not $script:updateWorker -or -not $script:updatePending.IsCompleted) { return }
+    $updateTimer.Stop()
+    try {
+        $result = @($script:updateWorker.EndInvoke($script:updatePending))
+        if ($script:updateWorker.HadErrors -or $result.Count -ne 1 -or -not $result[0].Status) { throw '版本检查未返回有效结果。' }
+        $script:updateReport = $result[0]
+        $updateLabel.Text = $script:updateReport.Message
+        $updateText.Text = $script:updateReport | Format-List Repository,Branch,CheckedAt,Status,LocalRevision,RemoteRevision,Message | Out-String
+    } catch {
+        $updateLabel.Text = '版本检查未完成，可重试。'
+        if (-not $script:closingRequested) { Show-Error $_.Exception.Message }
+    } finally {
+        $script:updateWorker.Dispose()
+        $script:updateWorker = $null
+        $updateButton.Enabled = $true
+        if (($SelfTest -or $script:closingRequested) -and -not $script:worker) { $form.Close() }
+    }
+})
+function Start-RepositoryCheck {
+    try {
+        $script:updateWorker = [PowerShell]::Create()
+        [void]$script:updateWorker.AddCommand((Join-Path $PSScriptRoot 'Check-RepositoryUpdate.ps1')).AddParameter('PassThru')
+        $script:updatePending = $script:updateWorker.BeginInvoke()
+        $updateButton.Enabled = $false
+        $updateLabel.Text = '正在查询 GitHub 主分支…'
+        $updateTimer.Start()
+    } catch {
+        if ($script:updateWorker) { $script:updateWorker.Dispose(); $script:updateWorker = $null }
+        Show-Error $_.Exception.Message
+    }
+}
+$updateButton.Add_Click({ Start-RepositoryCheck })
+$openRepository.Add_Click({ Start-Process 'https://github.com/chengmao-by/AI-DevEnv-Manager' })
 $form.Add_FormClosing({
+    $script:closingRequested = $true
     if ($script:worker) {
         $_.Cancel = $true
         $stop.PerformClick()
+    }
+    if ($script:updateWorker) {
+        $_.Cancel = $true
+        [void]$script:updateWorker.BeginStop($null,$null)
     }
 })
 if ($SelfTest) {
@@ -361,15 +428,16 @@ if ($SelfTest) {
     [IO.File]::WriteAllText((Join-Path $folder 'test.txt'),'test')
     $paths.Text = $fixture
     $only.Checked = $true
-    $form.Add_Shown({ $scan.PerformClick() })
-}
+    $form.Add_Shown({ Start-RepositoryCheck; $scan.PerformClick() })
+} else { $form.Add_Shown({ Start-RepositoryCheck }) }
 try {
     [void]$form.ShowDialog()
     if ($SelfTest) {
-        if ($script:failure -or -not $script:report -or $usage.Rows.Count -ne 1 -or $advice.Rows.Count -ne 1 -or -not $export.Enabled) { throw "GUI 自检失败：$script:failure" }
-        Write-Host 'GUI 自检通过：真实窗口、异步扫描、结果表格、缓存建议和报告状态。'
+        if ($script:failure -or -not $script:report -or -not $script:updateReport -or $usage.Rows.Count -ne 1 -or $advice.Rows.Count -ne 1 -or -not $export.Enabled) { throw "GUI 自检失败：$script:failure" }
+        Write-Host "GUI 自检通过：异步扫描、结果表格和仓库更新检查（$($script:updateReport.Status)）。"
     }
 } finally {
     $timer.Dispose()
+    $updateTimer.Dispose()
     $form.Dispose()
 }
