@@ -22,7 +22,7 @@ function Get-DevRuleContent {
     $local = @(
         '## 本机工具入口'
         ''
-        '- 工作前在可用的 PowerShell 7 中执行：`& ''' + $checker + ''' -PassThru`。'
+        '- 工作前优先使用当前轮次的 DevEnvManager Hook 检查结果；若没有该结果，在可用的 PowerShell 7 中执行：`& ''' + $checker + ''' -PassThru`。'
         '- 需要针对当前项目核查时执行：`& ''' + $scanner + ''' -OnlyProjectRoots -ProjectRoots (Get-Location).Path -LogicalOnly -PassThru`。'
         '- 若当前运行环境无法访问上述 Windows 路径，可通过仓库 URL 进行只读版本检查，并直接检查当前项目已有环境。'
     ) -join "`r`n"

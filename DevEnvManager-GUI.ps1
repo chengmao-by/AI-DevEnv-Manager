@@ -93,7 +93,7 @@ function Format-GiB($bytes) {
 }
 
 $form = New-Object Windows.Forms.Form
-$form.Text = 'AI 开发环境管理工具 · v2.1'
+$form.Text = 'AI 开发环境管理工具 · v2.2'
 $form.Size = New-Object Drawing.Size(1250,850)
 $form.MinimumSize = New-Object Drawing.Size(950,650)
 $form.StartPosition = 'CenterScreen'
@@ -237,7 +237,9 @@ $updateLayout = New-Layout $updateTab 3
 $updateOptions = New-Flow
 $updateButton = New-Button '检查 GitHub 更新'
 $openRepository = New-Button '打开仓库'
-$updateOptions.Controls.AddRange(@($updateButton,$openRepository))
+$installHooks = New-Button '安装 / 修复 Hook'
+$showHookAudit = New-Button '查看 Hook 记录'
+$updateOptions.Controls.AddRange(@($updateButton,$openRepository,$installHooks,$showHookAudit))
 Add-Row $updateLayout $updateOptions 0 'Absolute' 55
 $updateLabel = New-Label '查询远程主分支提交，不下载源码或修改本地文件。'
 Add-Row $updateLayout $updateLabel 1 'Absolute' 48
@@ -410,6 +412,25 @@ function Start-RepositoryCheck {
 }
 $updateButton.Add_Click({ Start-RepositoryCheck })
 $openRepository.Add_Click({ Start-Process 'https://github.com/chengmao-by/AI-DevEnv-Manager' })
+$installHooks.Add_Click({
+    try {
+        $installer = Join-Path $PSScriptRoot 'Set-RepositoryHooks.ps1'
+        $preview = & $installer | Out-String
+        $updateText.Text = $preview
+        if ([Windows.Forms.MessageBox]::Show("安装或更新 Codex 与 Antigravity 的只读仓库检查 Hook？已有配置会备份。Codex 仍需要审核信任该 Hook。",'确认安装 Hook','YesNo','Question') -ne 'Yes') { return }
+        $updateText.Text = (& $installer -Apply | Out-String) + "`r`nCodex：打开设置 → Hooks，审核信任 AI DevEnv repository check。"
+        $updateLabel.Text = 'Hook 配置已保存。'
+    } catch { Show-Error $_.Exception.Message }
+})
+$showHookAudit.Add_Click({
+    try {
+        $audit = Join-Path $env:LOCALAPPDATA 'AI-DevEnv-Manager\HookChecks.jsonl'
+        $updateLabel.Text = '最近 Hook 检查记录（仅本机）'
+        if (Test-Path -LiteralPath $audit) {
+            $updateText.Text = (Get-Content -LiteralPath $audit -Tail 50 | ForEach-Object {$_ | ConvertFrom-Json} | Format-Table Client,Event,StartedAt,Status,RemoteRevision,SessionId -Wrap -AutoSize | Out-String -Width 180)
+        } else { $updateText.Text = '尚无 Hook 检查记录。' }
+    } catch { Show-Error $_.Exception.Message }
+})
 $form.Add_FormClosing({
     $script:closingRequested = $true
     if ($script:worker) {

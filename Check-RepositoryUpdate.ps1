@@ -10,7 +10,7 @@ $reference = 'refs/heads/main'
 
 function Invoke-ReadOnlyGit([string]$Arguments,[string]$Directory) {
     $startInfo = New-Object Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $git.Source
+    $startInfo.FileName = $gitPath
     $startInfo.Arguments = $Arguments
     $startInfo.WorkingDirectory = $Directory
     $startInfo.UseShellExecute = $false
@@ -45,7 +45,11 @@ $result = [pscustomobject]@{
     Message=''
 }
 $git = Get-Command git.exe,git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $git) {
+$gitPath = if ($git) { $git.Source } else {
+    $standardGit = Join-Path $env:ProgramFiles 'Git\cmd\git.exe'
+    if ([IO.File]::Exists($standardGit)) { $standardGit }
+}
+if (-not $gitPath) {
     $result.Message='未找到 Git。可使用已授权的浏览器或 GitHub 连接器查看主分支最新提交。'
 } else {
     try {
